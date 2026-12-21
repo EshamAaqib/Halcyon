@@ -3,7 +3,12 @@
  "vendor": "LEOBOG",
  "name": "AMG65",
  "protocol": "hfd",
- "notes": "65% tri-mode board with a volume knob, a 63x5 LED matrix and a 240x135 LCD. Effect names come from the vendor app. Matrix and LCD uploads work over USB only, as in the vendor app. \"originals\" lists files Halcyon can read from the user's own copy of the vendor software; they are never shipped.",
+ "notes": "65% tri-mode board with a connection switch on top (Bluetooth / USB cable / 2.4 GHz, top to bottom), a 63x5 LED matrix and a 240x135 LCD. Effect names come from the vendor app. Matrix and LCD uploads work over USB only, as in the vendor app. \"originals\" lists files Halcyon can read from the user's own copy of the vendor software; they are never shipped.",
+ "mode_switch": [
+  "bluetooth",
+  "wired",
+  "dongle"
+ ],
  "connections": [
   {
    "type": "wired",
@@ -581,26 +586,6 @@
     "code": 74,
     "key_index": 104,
     "led": 104
-   },
-   {
-    "label": "Vol+",
-    "x": 17.75,
-    "y": -2.0,
-    "w": 1.0,
-    "code": 233,
-    "key_index": 13,
-    "led": 13,
-    "extra": true
-   },
-   {
-    "label": "Vol-",
-    "x": 17.75,
-    "y": -1.25,
-    "w": 1.0,
-    "code": 234,
-    "key_index": 14,
-    "led": 14,
-    "extra": true
    },
    {
     "label": "Tab",

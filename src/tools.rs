@@ -72,7 +72,7 @@ pub fn import_layout(xml_path: &Path) -> Result<Value> {
             "led": num(k, "light_index")?,
         });
         if y < top0 {
-            entry["extra"] = json!(true); // controls above the key block, e.g. a volume knob
+            entry["extra"] = json!(true); // above the key block: check these against the real board, the vendor file can be wrong
         }
         out.push(entry);
     }

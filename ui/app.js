@@ -116,7 +116,7 @@ async function loadDevices() {
   return changed;
 }
 
-function connLabel(c) { return c === "dongle" ? "2.4 GHz" : c === "wired" ? "USB cable" : c; }
+function connLabel(c) { return c === "dongle" ? "2.4 GHz" : c === "wired" ? "USB cable" : c === "bluetooth" ? "Bluetooth" : c; }
 
 function renderMenu() {
   const m = $("menu");
@@ -274,6 +274,7 @@ async function pollStatus() {
   if (id !== deviceId) return;  // the keyboard was switched while this was on its way
   if (s.ok === false && !("connection" in s)) s = { connection: null, error: "Halcyon's backend stopped" };
   lastStatus = s;
+  markModeSwitch();
   VIEWS.display?.status?.(s);
   if (s.busy) { $("statusText").textContent = "Sending to the keyboard…"; return; }
   const dot = $("dot");
