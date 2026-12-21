@@ -927,6 +927,7 @@ version = "1.0.1"
 dependencies = [
  "base64",
  "getrandom",
+ "gif",
  "hidapi",
  "image",
  "include_dir",

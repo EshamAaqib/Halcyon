@@ -307,7 +307,7 @@ VIEWS.display = (() => {
     const id = deviceId;
     bootSrc.pixels = null;  // until this keyboard's own is known
     $("bootLabel").textContent = "unknown";
-    if (bootView) matrixViews.delete(bootView);  // the matrix may have another size now, or none
+    if (bootView) dropView(bootView);  // the matrix may have another size now, or none
     bootView = null;
     if (!def.features?.matrix) return;
     bootView = new MatrixView($("bootCanvas"), W(), H(), bootSrc);

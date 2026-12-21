@@ -13,6 +13,7 @@ rust-version = "1.92"
 base64 = "0.23.1"
 jiff = "1.1.1"
 getrandom = "0.4.4"
+gif = "0.14.2"
 hidapi = "2.6.7"
 image = { version = "0.25.10", default-features = false, features = ["gif", "png", "jpeg", "webp", "bmp"] }
 include_dir = "0.7.4"
