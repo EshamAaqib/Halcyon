@@ -107,10 +107,34 @@ function makeDevice(kb) {
     if (screens.lcd.src) img.src = screens.lcd.src;
     else drawClock(l);
   }
-  const knob = document.createElement("div");
-  knob.className = "dev-knob";
-  top.appendChild(knob);
+  // The board's connection switch, if the definition describes one: positions top to bottom.
+  if (Array.isArray(def.mode_switch)) {
+    const sw = document.createElement("div");
+    sw.className = "dev-mode";
+    sw.setAttribute("role", "img");
+    for (const m of def.mode_switch) {
+      const s = document.createElement("span");
+      s.dataset.mode = m;
+      s.textContent = MODE_SHORT[m] || m;
+      sw.appendChild(s);
+    }
+    top.appendChild(sw);
+  }
   board.insertBefore(top, kb);
+  markModeSwitch();
+}
+
+const MODE_SHORT = { bluetooth: "BT", wired: "USB", dongle: "2.4G" };
+// Light up the switch position the keyboard is connected through (Halcyon can't see Bluetooth, so that one never lights).
+function markModeSwitch() {
+  const now = lastStatus?.connection || null;
+  for (const sw of document.querySelectorAll(".dev-mode")) {
+    for (const s of sw.children) s.classList.toggle("on", s.dataset.mode === now);
+    const names = [...sw.children].map(s => connLabel(s.dataset.mode)).join(", ");
+    const label = `Connection switch, top to bottom: ${names}.` + (now ? ` Set to ${connLabel(now)}.` : "");
+    sw.setAttribute("aria-label", label);
+    sw.title = label;
+  }
 }
 
 // Until a screen image is chosen, the screen shows the clock, as the keyboard does after a clock sync.

@@ -93,6 +93,24 @@ pub fn check_definition(d: &Value) -> Result<()> {
             }
         }
     }
+    if let Some(m) = d.get("mode_switch") {
+        // positions of the board's physical connection switch, top to bottom; only ever drawn by the app
+        let ok = m.as_array().is_some_and(|a| {
+            (2..=4).contains(&a.len())
+                && a.iter().all(|p| {
+                    p.as_str().is_some_and(|s| {
+                        !s.is_empty()
+                            && s.len() <= 16
+                            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    })
+                })
+        });
+        if !ok {
+            return bad(
+                "mode_switch must list 2 to 4 positions, top to bottom, e.g. [\"bluetooth\", \"wired\", \"dongle\"]",
+            );
+        }
+    }
     let effects = d["lighting"]["effects"]
         .as_array()
         .ok_or_else(|| Error::Bad("lighting.effects must be a list".into()))?;
@@ -882,6 +900,10 @@ mod tests {
         rejects("originals.product.file", json!("C:\\Windows\\win.ini"));
         rejects("originals.screen.path", json!("../../.ssh/id_rsa"));
         rejects("originals.screen.path", json!("/etc/passwd"));
+        rejects("mode_switch", json!("wired"));
+        rejects("mode_switch", json!(["wired"]));
+        rejects("mode_switch", json!(["wired", "<img src=x>"]));
+        rejects("mode_switch", json!(["wired", 2]));
         rejects("features.lcd.width", json!(0));
         rejects("features.lcd.max_frames", json!(1_000_000));
         rejects(

@@ -59,6 +59,7 @@ Copy `devices/leobog-amg65.json`. While testing, keep your file in your own keyb
 | `features` | What the board can do and over which connections: `lighting`, `perkey`, `keymap`, `macros`, `settings`, `clock`, `matrix` (`width`, `height`, `max_frames`), `lcd` (`width`, `height`, `max_frames`). Leave out what it lacks and the app hides it |
 | `lighting.effects[]` | `id` (the number the firmware uses), `name`, `group`, `description`, `controls` (any of `color`, `rainbow`, `brightness`, `speed`, `direction`) and `preview` (how the app animates it: `static`, `animated`, `spectrum`, `rainbow`, `twinkle`, `outward`, `shuttle`, `directional`, `reactive` (ripples from the pressed key), `reactive-key` (only the pressed key), `reactive-off`, `perkey`, `off`) |
 | `lighting.groups[]` | Headings for the effect list |
+| `mode_switch` | Optional. The positions of a physical connection switch, top to bottom, e.g. `["bluetooth", "wired", "dongle"]`; the app draws it and lights the position in use |
 | `layout` | `width`/`height` in key units and `keys[]` with `label`, `x`, `y`, `w`, `code` (HID usage), `key_index` (position in the keymap), `led` (position in the per-key colour table) |
 | `originals` | Optional. Files Halcyon may read from the user's own vendor software; see [docs/ORIGINALS.md](docs/ORIGINALS.md) |
 
