@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 pub fn home() -> PathBuf {
     match std::env::var_os("HALCYON_HOME") {
         Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => dirs::home_dir()
+        _ => std::env::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".halcyon"),
     }
