@@ -10,6 +10,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -33,13 +35,15 @@ jobs:
             arch: intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
       - if: matrix.target == 'aarch64-apple-darwin'
         run: cargo test --locked
-      - run: cargo install cargo-bundle --locked
+      - run: cargo install cargo-bundle@0.12.0 --locked   # pinned: it builds the app bundle we ship
       - run: cargo build --release --locked --target ${{ matrix.target }}
       # cargo-bundle has no --locked flag; it reuses the locked build above, and this fails if it touched Cargo.lock
       - run: |
@@ -57,6 +61,8 @@ jobs:
     runs-on: ubuntu-22.04   # the oldest supported runner, so the binary works on more distributions
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:

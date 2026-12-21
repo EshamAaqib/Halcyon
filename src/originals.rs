@@ -5,7 +5,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
@@ -18,13 +20,35 @@ use crate::protocol::Frame;
 /// at most a few hundred frames).
 const MAX_FRAMES: usize = 1000;
 const MAX_PIXELS: usize = 16 * 1024;
+/// Animations listed from one library; the vendor's has a few dozen.
+const MAX_LAYERS: usize = 1000;
+/// The real queries take milliseconds; a crafted file (say, a view that never ends) is cut off here.
+const QUERY_TIME: Duration = Duration::from_secs(5);
 
+/// Open a vendor library read-only, hardened as SQLite advises for database files from elsewhere: no
+/// writes or schema tricks (defensive mode), no functions with side effects run from the file's own
+/// views or triggers, page checks on, and a time limit on every query of this connection.
 fn open_db(path: &Path) -> Result<Connection> {
-    Connection::open_with_flags(
+    open_db_for(path, QUERY_TIME)
+}
+
+fn open_db_for(path: &Path, time: Duration) -> Result<Connection> {
+    let fail = |e: rusqlite::Error| unreadable(path, e);
+    let mut con = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|e| unreadable(path, e))
+    .map_err(fail)?;
+    con.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(fail)?;
+    con.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(fail)?;
+    con.pragma_update(None, "cell_size_check", true)
+        .map_err(fail)?;
+    let deadline = Instant::now() + time;
+    con.progress_handler(10_000, Some(move || Instant::now() > deadline))
+        .map_err(fail)?;
+    Ok(con)
 }
 
 fn unreadable(path: &Path, e: impl std::fmt::Display) -> Error {
@@ -45,14 +69,17 @@ fn colorref(v: i64) -> [u8; 3] {
     ] // stored as Windows COLORREF 0x00BBGGRR
 }
 
-/// (frame index, LED index, colour) rows of one library layer, in order.
-fn layer_rows(db: &Path, layer: i64) -> Result<Vec<(i64, i64, i64)>> {
+/// (frame index, LED index, colour) rows of one library layer, in order; at most `max_rows`, the most a
+/// layer of the expected size can use, so a damaged or crafted file can't fill memory.
+fn layer_rows(db: &Path, layer: i64, max_rows: usize) -> Result<Vec<(i64, i64, i64)>> {
     let con = open_db(db)?;
     let mut stmt = con
-        .prepare("SELECT frameIndex, led_index, rgb_value FROM t_default_led_frames WHERE layer_id = ? ORDER BY frameIndex, led_index")
+        .prepare("SELECT frameIndex, led_index, rgb_value FROM t_default_led_frames WHERE layer_id = ?1 ORDER BY frameIndex, led_index LIMIT ?2")
         .map_err(|e| unreadable(db, e))?;
     let rows = stmt
-        .query_map([layer], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([layer, max_rows as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .map_err(|e| unreadable(db, e))?;
     rows.collect::<std::result::Result<_, _>>()
         .map_err(|e| unreadable(db, e))
@@ -81,7 +108,7 @@ pub fn boot_animation(device_id: &str, spec: &Value) -> Result<Option<BootAnimat
         .as_u64()
         .unwrap_or(315)
         .min(MAX_PIXELS as u64) as usize;
-    let rows = layer_rows(&db, layer)?;
+    let rows = layer_rows(&db, layer, MAX_FRAMES * pixels)?;
     let count = rows
         .iter()
         .map(|r| r.0)
@@ -109,10 +136,12 @@ pub fn library(device_id: &str, spec: &Value) -> Result<Vec<Value>> {
     };
     let con = open_db(&db)?;
     let mut stmt = con
-        .prepare("SELECT layer_id, MAX(frameIndex) + 1, COUNT(*) FROM t_default_led_frames GROUP BY layer_id")
+        .prepare("SELECT layer_id, MAX(frameIndex) + 1, COUNT(*) FROM t_default_led_frames GROUP BY layer_id LIMIT ?1")
         .map_err(|e| unreadable(&db, e))?;
     let rows: Vec<(i64, i64, i64)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([MAX_LAYERS as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .map_err(|e| unreadable(&db, e))?
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| unreadable(&db, e))?;
@@ -163,7 +192,7 @@ pub fn library_frames(
         return Ok(None);
     };
     let mut raw = vec![vec![[0u8; 3]; sw * sh]; count];
-    for (f, k, v) in layer_rows(&db, layer)? {
+    for (f, k, v) in layer_rows(&db, layer, count * sw * sh)? {
         if (0..count as i64).contains(&f) && (0..(sw * sh) as i64).contains(&k) {
             raw[f as usize][k as usize] = colorref(v);
         }
@@ -190,4 +219,60 @@ pub fn screen_file(device_id: &str, spec: &Value) -> Option<Vec<u8>> {
 /// plain file name inside the keyboard's vendor folder.
 fn file_in_vendor_folder(device_id: &str, spec: &Value) -> Option<PathBuf> {
     paths::vendor_file(device_id, spec["file"].as_str()?).filter(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database file in the system temp folder, removed when dropped.
+    struct TempDb(PathBuf);
+    impl TempDb {
+        fn new(name: &str, sql: &str) -> TempDb {
+            let path =
+                std::env::temp_dir().join(format!("halcyon-{}-{name}.db", std::process::id()));
+            let _ = fs::remove_file(&path);
+            Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+            TempDb(path)
+        }
+    }
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_a_layer_within_its_row_cap() {
+        let db = TempDb::new(
+            "rows",
+            "CREATE TABLE t_default_led_frames(layer_id, frameIndex, led_index, rgb_value);
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 99)
+             INSERT INTO t_default_led_frames SELECT 1, i / 10, i % 10, 0x0000FF FROM n;",
+        );
+        assert_eq!(layer_rows(&db.0, 1, 1000).unwrap().len(), 100);
+        assert_eq!(layer_rows(&db.0, 1, 30).unwrap().len(), 30);
+        assert_eq!(colorref(0x0000FF), [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_hostile_library_is_cut_off_not_run_forever() {
+        // a view with no end: without the time limit this query would never return
+        let db = TempDb::new(
+            "endless",
+            "CREATE VIEW t_default_led_frames AS
+               WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n)
+               SELECT 1 AS layer_id, i AS frameIndex, 0 AS led_index, 0 AS rgb_value FROM n ORDER BY i DESC;",
+        );
+        let con = open_db_for(&db.0, Duration::from_millis(200)).unwrap();
+        let started = Instant::now();
+        let r: rusqlite::Result<i64> =
+            con.query_row("SELECT COUNT(*) FROM t_default_led_frames", [], |r| {
+                r.get(0)
+            });
+        assert!(r.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        // and the file can't be changed through Halcyon's connection
+        assert!(con.execute_batch("CREATE TABLE x(y)").is_err());
+    }
 }

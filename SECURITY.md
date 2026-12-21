@@ -28,7 +28,9 @@ and downloads are refused.
 
 **Malicious files.** Images and GIFs are size-checked before decoding (dimensions, total pixels and memory are
 capped), so a tiny crafted file cannot exhaust memory. Requests, conversions, request bodies and cached uploads
-are all bounded.
+are all bounded. Vendor LED libraries (SQLite files) are opened read-only in SQLite's defensive mode, without
+trusting functions called from the file's own schema, with a time limit on every query and a cap on the rows
+read, so a crafted library cannot change files, run forever or fill memory.
 
 **Malicious keyboard definitions.** Definitions are data, never code. They are validated when loaded: file names
 in `originals` must be plain names and paths must stay inside the vendor folder, ids are restricted to safe
@@ -38,14 +40,16 @@ keyboard commands to the USB device the definition names. Only install definitio
 **Mistakes by the app itself.** Nothing is sent to a keyboard until the user has accepted the
 [disclaimer](DISCLAIMER.md). Halcyon contains no firmware flashing, and sends only the settings commands the
 vendor software sends; a test requires those bytes to stay identical to the version confirmed on hardware.
-Saved settings are written atomically, and a damaged settings file is kept aside rather than overwritten.
+Saved settings are written atomically and flushed to disk before they replace the old file, and a damaged
+settings file is kept aside rather than overwritten.
 
 ## Supply chain
 
 - Dependencies are locked (`Cargo.lock`, `--locked` in CI) and scanned against the RustSec advisory database on
   every change and weekly (`cargo audit --deny warnings`). Reviewed exceptions, with reasons, are in
   `.cargo/audit.toml`.
-- GitHub Actions are pinned to exact commits; workflows are read-only except the step that publishes a release.
+- GitHub Actions are pinned to exact commits; workflows are read-only except the step that publishes a release,
+  and no checkout keeps the repository token. Tools that build the release (`cargo-bundle`) are pinned too.
 - Dependabot proposes dependency and Actions updates.
 - Every release includes `SHA256SUMS.txt`. Check a download with `sha256sum -c SHA256SUMS.txt` (macOS:
   `shasum -a 256 -c`, Windows: `Get-FileHash`).

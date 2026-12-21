@@ -18,7 +18,7 @@ hidapi = "2.6.7"
 image = { version = "0.25.10", default-features = false, features = ["gif", "png", "jpeg", "webp", "bmp"] }
 include_dir = "0.7.4"
 open = "5.4.5"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "hooks"] }
 serde_json = "1.0.157"
 tao = "0.38.0"
 tiny_http = "0.12.0"

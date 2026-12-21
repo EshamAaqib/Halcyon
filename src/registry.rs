@@ -277,10 +277,13 @@ impl State {
             fs::create_dir_all(dir)?;
         }
         let tmp = file.with_extension("json.tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(&*data).map_err(|e| Error::Internal(e.to_string()))?,
-        )?;
+        let bytes =
+            serde_json::to_vec_pretty(&*data).map_err(|e| Error::Internal(e.to_string()))?;
+        let mut out = fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut out, &bytes)?;
+        // on disk before the rename, or a power cut could leave an empty state.json in place of the old one
+        out.sync_all()?;
+        drop(out);
         fs::rename(&tmp, &file)?;
         Ok(())
     }
