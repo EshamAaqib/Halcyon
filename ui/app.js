@@ -371,9 +371,14 @@ let lastOn = 1;
 let sweepStart = -1e9;
 let hoverEffect = null;
 let glowCtx = null;
+let glowShown = { ctx: null, sig: "" };  // what the glow canvas shows now
 function drawGlow(vals) {
   if (!glowCtx || !glowCtx.canvas.isConnected) return;
   const c = glowCtx.canvas, L = def.layout, rh = c.height / L.height;
+  // Steady effects give the same glow frame after frame: repaint only when it changes (or the canvas does).
+  const sig = `${c.width}x${c.height}|${vals.map(v => v | 0).join(",")}`;
+  if (glowShown.ctx === glowCtx && glowShown.sig === sig) return;
+  glowShown = { ctx: glowCtx, sig };
   glowCtx.clearRect(0, 0, c.width, c.height);
   keys.forEach((k, i) => {
     glowCtx.fillStyle = `rgb(${vals[i * 3] | 0},${vals[i * 3 + 1] | 0},${vals[i * 3 + 2] | 0})`;
@@ -454,8 +459,10 @@ function frame(now) {
       if (edgeGlow) c = c.map(v => v + (255 - v) * edgeGlow * 0.6);
       const a = Math.min(1, 0.05 + i * 0.85 + edgeGlow * 0.5);
       const mix = (from, amt) => c.map(v => Math.round(from + (v - from) * amt)).join(", ");
-      k.el.style.setProperty("--k", mix(26, a));
-      k.el.style.setProperty("--g", mix(110, Math.min(1, 0.2 + a * 0.8)));
+      // Most frames of a steady effect change nothing: write only what changed, so keys aren't restyled.
+      const kv = mix(26, a), gv = mix(110, Math.min(1, 0.2 + a * 0.8));
+      if (k.kv !== kv) { k.el.style.setProperty("--k", kv); k.kv = kv; }
+      if (k.gv !== gv) { k.el.style.setProperty("--g", gv); k.gv = gv; }
       const ga = Math.max(0, a - 0.05);
       glow.push(c[0] * ga, c[1] * ga, c[2] * ga);
     });

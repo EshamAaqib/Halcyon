@@ -9,6 +9,8 @@ use crate::error::{Error, Result};
 
 pub struct Interface {
     pub path: CString,
+    pub vid: u16,
+    pub pid: u16,
     pub usage_page: u16,
     pub usage: u16,
     pub product: Option<String>,
@@ -55,16 +57,27 @@ impl Hid {
         f(guard.as_mut().expect("initialised above"))
     }
 
+    /// Every HID interface currently present, from one fresh scan of the system.
+    pub fn interfaces(&self) -> Result<Vec<Interface>> {
+        self.scan(|_| true)
+    }
+
     /// Every interface currently present for this USB vendor and product id.
     pub fn enumerate(&self, vid: u16, pid: u16) -> Result<Vec<Interface>> {
+        self.scan(|d| d.vendor_id() == vid && d.product_id() == pid)
+    }
+
+    fn scan(&self, keep: impl Fn(&hidapi::DeviceInfo) -> bool) -> Result<Vec<Interface>> {
         self.with(|api| {
             api.refresh_devices()
                 .map_err(|e| Error::Io(e.to_string()))?;
             Ok(api
                 .device_list()
-                .filter(|d| d.vendor_id() == vid && d.product_id() == pid)
+                .filter(|d| keep(d))
                 .map(|d| Interface {
                     path: d.path().to_owned(),
+                    vid: d.vendor_id(),
+                    pid: d.product_id(),
                     usage_page: d.usage_page(),
                     usage: d.usage(),
                     product: d.product_string().map(str::to_owned),

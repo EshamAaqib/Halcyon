@@ -1,13 +1,14 @@
 //! Turn images and GIFs into frames for a keyboard's displays (LED matrix or LCD).
 
 use std::io::Cursor;
+use std::sync::OnceLock;
 
 use base64::Engine;
-use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
+use image::codecs::gif::GifDecoder;
 use image::imageops::{self, FilterType};
 use image::{
-    AnimationDecoder, Delay, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb,
-    RgbImage, RgbaImage,
+    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage,
+    RgbaImage,
 };
 
 use crate::error::{Error, Result};
@@ -19,6 +20,45 @@ const MAX_SOURCE_FRAMES: usize = 400;
 const MAX_SOURCE_SIDE: u32 = 4096;
 /// Total source pixels decoded from one animation; later frames are dropped, like those past MAX_SOURCE_FRAMES.
 const MAX_SOURCE_PIXELS: u64 = 200_000_000;
+/// Source pixels in one batch of GIF frames (32 MB of RGBA). Frames decode one after another, so they are
+/// gathered in batches: each batch is scaled on every core while the next one decodes, so at most two
+/// batches are held at once.
+const BATCH_PIXELS: u64 = 8 * 1024 * 1024;
+
+/// Threads for per-frame work. A few are plenty; at most two conversions run at once (see server.rs).
+fn workers() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
+}
+
+/// `f` over every item on up to [`workers`] threads, results in the original order. If a thread can't be
+/// started, its share runs on the calling thread instead.
+fn par_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let n = workers().min(items.len());
+    if n <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = items
+            .chunks(items.len().div_ceil(n))
+            .map(|chunk| {
+                let run = move || chunk.iter().map(f).collect::<Vec<U>>();
+                std::thread::Builder::new()
+                    .spawn_scoped(s, run)
+                    .map_err(|_| chunk)
+            })
+            .collect();
+        jobs.into_iter()
+            .flat_map(|job| match job {
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(chunk) => chunk.iter().map(f).collect(),
+            })
+            .collect()
+    })
+}
 
 fn unreadable(e: impl std::fmt::Display) -> Error {
     Error::Bad(format!("not an image Halcyon can read ({e})"))
@@ -60,16 +100,47 @@ pub fn load_frames(
         let mut decoder = GifDecoder::new(Cursor::new(data)).map_err(unreadable)?;
         let (sw, sh) = decoder.dimensions();
         decoder.set_limits(limits()).map_err(unreadable)?; // GifDecoder::new has no limits of its own
-        let budget = (MAX_SOURCE_PIXELS / (sw as u64 * sh as u64).max(1)).max(1) as usize;
-        for frame in decoder.into_frames().take(MAX_SOURCE_FRAMES.min(budget)) {
-            let frame = frame.map_err(unreadable)?; // frames decode as they are reached, so a damaged file can fail here
-            let (num, den) = frame.delay().numer_denom_ms();
-            let ms = num.checked_div(den).unwrap_or(100);
-            frames.push(LcdFrame {
-                image: fit_to(frame.buffer(), width, height, fit),
-                delay_ms: if ms == 0 { 100 } else { ms.max(20) },
-            });
-        }
+        let frame_pixels = (sw as u64 * sh as u64).max(1);
+        let budget = (MAX_SOURCE_PIXELS / frame_pixels).max(1) as usize;
+        let per_batch = (BATCH_PIXELS / frame_pixels).clamp(1, workers() as u64 * 2) as usize;
+        let convert = |batch: Vec<(RgbaImage, u32)>| {
+            par_map(&batch, |(img, delay_ms)| LcdFrame {
+                image: fit_to(img, width, height, fit),
+                delay_ms: *delay_ms,
+            })
+        };
+        let join = |h: std::thread::ScopedJoinHandle<'_, Vec<LcdFrame>>| {
+            h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+        };
+        std::thread::scope(|s| -> Result<()> {
+            let mut batch = Vec::with_capacity(per_batch);
+            let mut scaling = None; // the previous batch, being scaled while this one decodes
+            for frame in decoder.into_frames().take(MAX_SOURCE_FRAMES.min(budget)) {
+                let frame = frame.map_err(unreadable)?; // frames decode as they are reached, so a damaged file can fail here
+                let (num, den) = frame.delay().numer_denom_ms();
+                let ms = num.checked_div(den).unwrap_or(100);
+                batch.push((frame.into_buffer(), if ms == 0 { 100 } else { ms.max(20) }));
+                if batch.len() >= per_batch {
+                    let full = std::mem::replace(&mut batch, Vec::with_capacity(per_batch));
+                    if let Some(h) = scaling.take() {
+                        frames.extend(join(h));
+                    }
+                    match std::thread::Builder::new().spawn_scoped(s, move || convert(full)) {
+                        Ok(h) => scaling = Some(h),
+                        Err(_) => {
+                            return Err(Error::Internal(
+                                "could not start a conversion thread".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(h) = scaling.take() {
+                frames.extend(join(h));
+            }
+            frames.extend(convert(batch));
+            Ok(())
+        })?;
     } else {
         let img = load_image(data)?;
         frames.push(LcdFrame {
@@ -83,15 +154,28 @@ pub fn load_frames(
     Ok(thin(frames, max_frames))
 }
 
+/// The `w` x `h` region of `src` at (`x`, `y`), composited onto black.
+fn flatten(src: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbImage {
+    let (stride, x, w) = (src.width() as usize * 4, x as usize * 4, w as usize * 4);
+    let mut out = Vec::with_capacity(w / 4 * h as usize * 3);
+    for row in src
+        .as_raw()
+        .chunks_exact(stride)
+        .skip(y as usize)
+        .take(h as usize)
+    {
+        for &[r, g, b, a] in row[x..x + w].as_chunks::<4>().0 {
+            out.extend([r, g, b].map(|c| (c as u32 * a as u32 / 255) as u8));
+        }
+    }
+    RgbImage::from_raw(w as u32 / 4, h, out).expect("3 bytes for every pixel")
+}
+
 /// Composite onto black, then scale to the display.
 fn fit_to(src: &RgbaImage, w: u32, h: u32, fit: &str) -> RgbImage {
-    let rgb = RgbImage::from_fn(src.width(), src.height(), |x, y| {
-        let [r, g, b, a] = src.get_pixel(x, y).0;
-        let k = |c: u8| (c as u32 * a as u32 / 255) as u8;
-        Rgb([k(r), k(g), k(b)])
-    });
-    let (sw, sh) = (rgb.width() as f64, rgb.height() as f64);
+    let (sw, sh) = (src.width() as f64, src.height() as f64);
     if fit == "contain" {
+        let rgb = flatten(src, 0, 0, src.width(), src.height());
         let s = (w as f64 / sw).min(h as f64 / sh);
         let (nw, nh) = (
             ((sw * s).round() as u32).clamp(1, w),
@@ -115,7 +199,8 @@ fn fit_to(src: &RgbaImage, w: u32, h: u32, fit: &str) -> RgbImage {
             (sw, (sw / target).round().max(1.0))
         };
         let (cx, cy) = (((sw - cw) / 2.0) as u32, ((sh - ch) / 2.0) as u32);
-        let cropped = imageops::crop_imm(&rgb, cx, cy, cw as u32, ch as u32).to_image();
+        // crop first: the pixels cut away are never composited
+        let cropped = flatten(src, cx, cy, cw as u32, ch as u32);
         imageops::resize(&cropped, w, h, FilterType::Lanczos3)
     }
 }
@@ -155,20 +240,24 @@ pub fn pixels(img: &RgbImage) -> Frame {
 
 /// An animated GIF data URL for showing the result in the UI.
 pub fn preview_gif(frames: &[LcdFrame]) -> Result<String> {
+    let internal = |e: gif::EncodingError| Error::Internal(e.to_string());
+    let size = |n: u32| u16::try_from(n).map_err(|_| Error::Internal("frame too large".into()));
     let mut buf = Vec::new();
-    {
-        let mut enc = GifEncoder::new_with_speed(&mut buf, 20);
-        enc.set_repeat(Repeat::Infinite)
-            .map_err(|e| Error::Internal(e.to_string()))?;
-        let gif_frames = frames.iter().map(|f| {
-            let rgba = RgbaImage::from_fn(f.image.width(), f.image.height(), |x, y| {
-                let [r, g, b] = f.image.get_pixel(x, y).0;
-                image::Rgba([r, g, b, 255])
-            });
-            image::Frame::from_parts(rgba, 0, 0, Delay::from_numer_denom_ms(f.delay_ms, 1))
+    if let Some(first) = frames.first() {
+        let (w, h) = (size(first.image.width())?, size(first.image.height())?);
+        // Choosing each frame's 256 colours is the slow part and needs nothing from other frames.
+        let encoded = par_map(frames, |f| {
+            let (fw, fh) = (f.image.width() as u16, f.image.height() as u16);
+            let mut g = gif::Frame::from_rgb_speed(fw, fh, f.image.as_raw(), 20);
+            g.delay = u16::try_from(f.delay_ms / 10).unwrap_or(u16::MAX);
+            g.dispose = gif::DisposalMethod::Background;
+            g
         });
-        enc.encode_frames(gif_frames)
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        let mut enc = gif::Encoder::new(&mut buf, w, h, &[]).map_err(internal)?;
+        enc.set_repeat(gif::Repeat::Infinite).map_err(internal)?;
+        for g in &encoded {
+            enc.write_frame(g).map_err(internal)?;
+        }
     }
     Ok(format!(
         "data:image/gif;base64,{}",
@@ -213,6 +302,7 @@ pub fn box_resize(src: &[[u8; 3]], sw: usize, sh: usize, dw: usize, dh: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgb;
 
     #[test]
     fn png_fits_both_ways() {
@@ -249,6 +339,33 @@ mod tests {
         let t = thin(frames, 5);
         assert_eq!(t.len(), 5);
         assert_eq!(t[0].delay_ms, 200);
+    }
+
+    #[test]
+    fn par_map_keeps_order() {
+        let items: Vec<u32> = (0..1000).collect();
+        assert_eq!(
+            par_map(&items, |i| i * 2),
+            (0..1000).map(|i| i * 2).collect::<Vec<_>>()
+        );
+        assert!(par_map(&[] as &[u32], |i| *i).is_empty());
+    }
+
+    #[test]
+    fn cropping_before_compositing_changes_nothing() {
+        let src = RgbaImage::from_fn(50, 30, |x, y| {
+            image::Rgba([
+                (x * 5) as u8,
+                (y * 8) as u8,
+                (x * y) as u8,
+                (x * 5 + y) as u8,
+            ])
+        });
+        let whole = flatten(&src, 0, 0, 50, 30);
+        let part = flatten(&src, 7, 4, 20, 11);
+        let expected = imageops::crop_imm(&whole, 7, 4, 20, 11).to_image();
+        assert_eq!(part, expected);
+        assert_eq!(whole.get_pixel(10, 10).0, [11, 18, 23]); // (50, 80, 100) at alpha 60 over black
     }
 
     #[test]

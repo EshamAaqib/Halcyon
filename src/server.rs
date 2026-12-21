@@ -1,5 +1,6 @@
 //! Local HTTP server on 127.0.0.1: serves the UI and a small JSON API over the registry.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
@@ -94,7 +95,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Reply {
     Json(u16, Value),
-    Bytes(u16, &'static str, Vec<u8>),
+    /// UI files are borrowed from the executable; only generated or read-from-disk bodies are owned.
+    Bytes(u16, &'static str, Cow<'static, [u8]>),
 }
 
 fn ok(v: Value) -> Result<Reply> {
@@ -221,8 +223,14 @@ impl App {
             path.trim_start_matches('/')
         };
         match UI.get_file(rel) {
-            Some(f) if !rel.contains("..") => Reply::Bytes(200, mime(rel), f.contents().to_vec()),
-            _ => Reply::Bytes(404, "text/plain; charset=utf-8", b"Not found".to_vec()),
+            Some(f) if !rel.contains("..") => {
+                Reply::Bytes(200, mime(rel), Cow::Borrowed(f.contents()))
+            }
+            _ => Reply::Bytes(
+                404,
+                "text/plain; charset=utf-8",
+                Cow::Borrowed(b"Not found"),
+            ),
         }
     }
 
@@ -336,7 +344,7 @@ impl App {
                 let f = self
                     .product_file(id)
                     .ok_or_else(|| Error::NotFound("no photo of this keyboard".into()))?;
-                Ok(Reply::Bytes(200, "image/png", std::fs::read(f)?))
+                Ok(Reply::Bytes(200, "image/png", std::fs::read(f)?.into()))
             }
             (Method::Get, ["devices", id, "originals", which]) => self.original_preview(id, which),
             (Method::Get, ["devices", id, "library"]) => self.library(id, None),
@@ -768,13 +776,15 @@ fn allowed(port: u16, get: impl Fn(&'static str) -> Option<String>) -> bool {
         && site_ok
 }
 
-fn response(reply: Reply) -> Response<Cursor<Vec<u8>>> {
+type Body = Cursor<Cow<'static, [u8]>>;
+
+fn response(reply: Reply) -> Response<Body> {
     let (code, ty, body) = match reply {
-        Reply::Json(code, v) => (code, "application/json", v.to_string().into_bytes()),
+        Reply::Json(code, v) => (code, "application/json", v.to_string().into_bytes().into()),
         Reply::Bytes(code, ty, body) => (code, ty, body),
     };
-    let mut r = Response::from_data(body)
-        .with_status_code(code)
+    let len = body.len();
+    let mut r = Response::new(code.into(), Vec::new(), Cursor::new(body), Some(len), None)
         .with_header(header("Content-Type", ty))
         .with_header(header("Cache-Control", "no-cache"))
         .with_header(header("X-Content-Type-Options", "nosniff"))
@@ -872,10 +882,14 @@ mod tests {
 
     #[test]
     fn every_response_carries_the_security_headers() {
-        let has = |r: &Response<Cursor<Vec<u8>>>, name: &'static str| {
+        let has = |r: &Response<Body>, name: &'static str| {
             r.headers().iter().any(|h| h.field.equiv(name))
         };
-        let html = response(Reply::Bytes(200, "text/html; charset=utf-8", vec![]));
+        let html = response(Reply::Bytes(
+            200,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(b""),
+        ));
         let api = response(Reply::Json(403, json!({})));
         for name in [
             "X-Content-Type-Options",

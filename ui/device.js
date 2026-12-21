@@ -8,9 +8,23 @@ const screens = {
 };
 const matrixViews = new Set();
 const lcdViews = new Set();
+// The browser tells each view when its size changes and whether it is on screen, so the draw loop neither
+// measures every canvas on every frame nor paints the ones scrolled out of sight.
+const viewOf = new WeakMap();
+const sizeWatch = new ResizeObserver(entries => {
+  for (const e of entries) { const v = viewOf.get(e.target); if (v) v.measured = false; }
+});
+const sightWatch = new IntersectionObserver(entries => {
+  for (const e of entries) { const v = viewOf.get(e.target); if (v) v.onScreen = e.isIntersecting; }
+});
+function dropView(v) {
+  matrixViews.delete(v);
+  sizeWatch.unobserve(v.c);
+  sightWatch.unobserve(v.c);
+}
 // Drop the views whose element has left the page. The draw loop does this too, but it pauses while the window is hidden.
 function pruneViews() {
-  for (const v of matrixViews) if (!v.c.isConnected) matrixViews.delete(v);
+  for (const v of matrixViews) if (!v.c.isConnected) dropView(v);
   for (const img of lcdViews) if (!img.isConnected) lcdViews.delete(img);
 }
 
@@ -26,12 +40,21 @@ class MatrixView {
     this.shown = undefined;  // the pixels and frame now on the canvas
     this.ctx = canvas.getContext("2d");
     canvas.style.aspectRatio = `${w} / ${h}`;
+    this.measured = false;  // set again by sizeWatch when the canvas changes size
+    this.onScreen = true;   // until sightWatch reports otherwise
+    this.dpr = 0;
+    viewOf.set(canvas, this);
+    sizeWatch.observe(canvas);
+    sightWatch.observe(canvas);
     matrixViews.add(this);
   }
   resize() {
+    const dpr = window.devicePixelRatio || 1;  // also changes when the window moves to another screen
+    if (this.measured && this.dpr === dpr) return this.c.width > 0;
     const r = this.c.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    if (!r.width) return false;
+    this.measured = true;
+    this.dpr = dpr;
+    if (!r.width) { this.c.width = 0; return false; }
     const cw = Math.round(r.width * dpr), ch = Math.round(r.width * dpr * this.h / this.w);
     if (this.c.width !== cw || this.c.height !== ch) {
       this.c.width = cw;
@@ -41,7 +64,7 @@ class MatrixView {
     return true;
   }
   draw(now) {
-    if (!this.resize()) return;
+    if (!this.onScreen || !this.resize()) return;
     const src = this.src || screens.matrix;
     const { ctx, w, h } = this;
     const cell = this.c.width / w;
@@ -198,7 +221,7 @@ async function loadDefaultScreens() {
 (function loop(now) {
   requestAnimationFrame(loop);
   for (const v of matrixViews) {
-    if (!v.c.isConnected) { matrixViews.delete(v); continue; }
+    if (!v.c.isConnected) { dropView(v); continue; }
     v.draw(now);
   }
 })(performance.now());

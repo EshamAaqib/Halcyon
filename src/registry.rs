@@ -19,7 +19,7 @@ use include_dir::{Dir, include_dir};
 use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result, bad};
-use crate::hid::Hid;
+use crate::hid::{Hid, Interface};
 use crate::json::{int, usb_id};
 use crate::paths;
 use crate::protocol::{
@@ -163,7 +163,8 @@ pub fn check_definition(d: &Value) -> Result<()> {
 }
 
 pub struct Definitions {
-    pub map: BTreeMap<String, Value>,
+    /// Never changed once loaded, so requests share one copy instead of cloning the whole definition.
+    pub map: BTreeMap<String, Arc<Value>>,
     pub problems: Vec<Value>,
 }
 
@@ -178,7 +179,8 @@ pub fn load_definitions() -> Definitions {
             Ok(mut d) => {
                 d["source"] = json!(source);
                 d["file"] = json!(name);
-                map.insert(d["id"].as_str().unwrap_or_default().to_string(), d);
+                let id = d["id"].as_str().unwrap_or_default().to_string();
+                map.insert(id, Arc::new(d));
             }
             Err(e) => problems.push(json!({"file": name, "error": e})),
         }
@@ -358,6 +360,25 @@ pub enum Upload {
     Lcd(Arc<Vec<LcdFrame>>, u8),
 }
 
+/// The first interface in `present` that matches one of the definition's connections, tried in order.
+fn find_in(d: &Value, present: &[Interface]) -> Result<Option<(Value, CString)>> {
+    for c in d["connections"].as_array().into_iter().flatten() {
+        let (vid, pid) = (usb_id(&c["vid"], "vid")?, usb_id(&c["pid"], "pid")?);
+        for i in present.iter().filter(|i| i.vid == vid && i.pid == pid) {
+            let page_ok = c.get("usage_page").is_none()
+                || usb_id(&c["usage_page"], "usage_page")? == i.usage_page;
+            let usage_ok = c.get("usage").is_none() || usb_id(&c["usage"], "usage")? == i.usage;
+            let product_ok = c["product"]
+                .as_str()
+                .is_none_or(|p| i.product.as_deref() == Some(p));
+            if page_ok && usage_ok && product_ok {
+                return Ok(Some((c.clone(), i.path.clone())));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub struct Manager {
     defs: RwLock<Definitions>,
     pub state: State,
@@ -406,7 +427,7 @@ impl Manager {
             .clone()
     }
 
-    pub fn def(&self, id: &str) -> Result<Value> {
+    pub fn def(&self, id: &str) -> Result<Arc<Value>> {
         self.defs
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -418,7 +439,7 @@ impl Manager {
 
     /// The definition with the user's effect names merged in.
     pub fn definition(&self, id: &str) -> Result<Value> {
-        let mut d = self.def(id)?;
+        let mut d: Value = (*self.def(id)?).clone(); // the one copy: the merge below changes it
         let names = self
             .state
             .get(id, "effect_names")
@@ -436,38 +457,32 @@ impl Manager {
 
     /// The first connected interface matching one of the definition's connections.
     fn find(&self, d: &Value) -> Result<Option<(Value, CString)>> {
-        for c in d["connections"].as_array().into_iter().flatten() {
-            let (vid, pid) = (usb_id(&c["vid"], "vid")?, usb_id(&c["pid"], "pid")?);
-            for i in self.hid.enumerate(vid, pid)? {
-                let page_ok = c.get("usage_page").is_none()
-                    || usb_id(&c["usage_page"], "usage_page")? == i.usage_page;
-                let usage_ok = c.get("usage").is_none() || usb_id(&c["usage"], "usage")? == i.usage;
-                let product_ok = c["product"]
-                    .as_str()
-                    .is_none_or(|p| i.product.as_deref() == Some(p));
-                if page_ok && usage_ok && product_ok {
-                    return Ok(Some((c.clone(), i.path)));
-                }
-            }
-        }
-        Ok(None)
+        find_in(d, &self.hid.interfaces()?) // one USB scan, however many connections the keyboard has
     }
 
     /// `{device id: connection type}` for every defined keyboard that is plugged in.
     pub fn connected(&self) -> BTreeMap<String, String> {
-        // a copy, so a reload (which takes the write lock) never waits behind USB enumeration
+        // a snapshot of the shared definitions, so a reload (which takes the write lock) never waits
+        // behind USB enumeration; cloning the map only copies references
         let defs = self
             .defs
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .map
             .clone();
+        let demo = self.demo();
+        // one USB scan for all keyboards, not one per keyboard and connection
+        let present = if demo {
+            Vec::new()
+        } else {
+            self.hid.interfaces().unwrap_or_default()
+        };
         defs.iter()
             .filter_map(|(id, d)| {
-                let c = if self.demo() {
+                let c = if demo {
                     d["connections"].as_array()?.last().cloned()
                 } else {
-                    self.find(d).ok()??.0.into()
+                    find_in(d, &present).ok()??.0.into()
                 };
                 Some((id.clone(), c?["type"].as_str()?.to_string()))
             })
