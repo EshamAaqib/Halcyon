@@ -5,7 +5,7 @@ compiled into it.
 
 ## Requirements
 
-- [Rust](https://rustup.rs) 1.88 or newer
+- [Rust](https://rustup.rs) 1.92 or newer
 - **Windows**: the Microsoft C++ Build Tools (the Rust installer offers them). The WebView2 runtime it uses at
   run time is part of Windows 10 and 11.
 - **macOS**: the Xcode command-line tools (`xcode-select --install`).

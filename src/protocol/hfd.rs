@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike, Local, Timelike};
 use hidapi::HidDevice;
 use serde_json::{Value, json};
 
@@ -192,17 +191,18 @@ pub fn lcd_image(frames: &[LcdFrame]) -> Vec<u8> {
 
 /// Time (and on wired, PC stats) for the screen's clock. `long` makes the 64-byte wired form.
 pub fn clock_block(slot: u8, long: bool) -> Vec<u8> {
-    let t = Local::now();
+    // In the computer's time zone; if that can't be found, jiff uses UTC rather than failing.
+    let t = jiff::ZonedDateTime::now();
     let mut b = vec![0u8; if long { 64 } else { 16 }];
     b[1] = slot;
     b[2] = 0x5A;
-    b[3] = (t.year() % 2000) as u8;
+    b[3] = t.year().rem_euclid(100) as u8;
     b[4] = t.month() as u8;
     b[5] = t.day() as u8;
     b[6] = t.hour() as u8;
     b[7] = t.minute() as u8;
     b[8] = t.second() as u8;
-    b[10] = t.weekday().num_days_from_sunday() as u8; // Windows SYSTEMTIME: 0 = Sunday
+    b[10] = t.weekday().to_sunday_zero_offset() as u8; // Windows SYSTEMTIME: 0 = Sunday
     let n = b.len();
     b[n - 2..].copy_from_slice(&SIGNATURE);
     b
